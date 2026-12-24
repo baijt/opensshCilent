@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SimpleSSH</title>
+  <link rel="stylesheet" href="../../node_modules/@xterm/xterm/css/xterm.css" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Sidebar: Saved Hosts -->
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand">
+          <span class="brand-dot"></span>
+          <span class="brand-title">SimpleSSH</span>
+        </div>
+        <button id="btnAddHost" class="btn btn-primary btn-sm" title="添加新主机">+ 新建</button>
+      </div>
+
+      <div class="sidebar-search">
+        <input id="hostSearchInput" type="text" placeholder="搜索主机名称或 IP..." autocomplete="off" />
+      </div>
+
+      <div id="hostList" class="host-list"></div>
+
+      <div class="sidebar-footer">
+        <span>点击主机直接连接</span>
+      </div>
+    </aside>
+
+    <!-- Main Content Area -->
+    <main class="main-area">
+      <!-- Top Session Bar & Toolbar -->
+      <header class="topbar">
+        <div id="tabBar" class="tab-bar"></div>
+        <div class="topbar-actions">
+          <span id="cwdBadge" class="cwd-badge hidden" title="当前远程目录"></span>
+          <button id="btnOpenDesktop" class="btn btn-vnc btn-sm hidden" title="通过 SSH 隧道打开远程桌面">
+            🖥 远程桌面
+          </button>
+          <button id="btnOpenLocation" class="btn btn-accent btn-sm hidden" title="打开当前远程位置并上传文件">
+            打开当前位置 / 上传
+          </button>
+          <button id="btnToggleMaximize" class="btn btn-ghost btn-sm" title="最大化窗口 / 恢复默认窗口大小">
+            ⛶ 最大化
+          </button>
+          <button id="btnFullscreen" class="btn btn-ghost btn-sm" title="沉浸全屏（隐藏侧边栏和顶部栏，按 ESC 退出）">
+            ⤢ 全屏
+          </button>
+        </div>
+      </header>
+
+      <!-- Workspace: Terminal + Optional SFTP Drawer -->
+      <div class="workspace">
+        <section class="terminal-section">
+          <div id="emptyState" class="empty-state">
+            <div class="empty-card">
+              <h2>欢迎使用 SimpleSSH</h2>
+              <p>选择左侧已保存的机器直接连接，或点击下方按钮添加新服务器。</p>
+              <button id="btnEmptyAddHost" class="btn btn-primary">+ 添加 SSH 服务器</button>
+            </div>
+          </div>
+          <div id="terminalContainer" class="terminal-container hidden"></div>
+
+          <!-- Built-in Remote Desktop (noVNC over SSH Tunnel) -->
+          <div id="vncOverlay" class="vnc-overlay hidden">
+            <div class="vnc-toolbar">
+              <div class="vnc-toolbar-left">
+                <span id="vncTitle" class="vnc-title">远程桌面</span>
+                <span id="vncStatusBadge" class="vnc-status-badge">连接中...</span>
+              </div>
+              <div class="vnc-toolbar-right">
+                <button id="btnVncScale" class="btn btn-ghost btn-xs active-toggle" title="自适应窗口缩放">自适应缩放</button>
+                <button id="btnVncCtrlAltDel" class="btn btn-ghost btn-xs" title="发送 Ctrl+Alt+Del">Ctrl+Alt+Del</button>
+                <button id="btnVncMaximize" class="btn btn-ghost btn-xs" title="最大化 / 恢复默认窗口大小">⛶ 最大化</button>
+                <button id="btnVncFullscreen" class="btn btn-ghost btn-xs" title="全屏显示远程桌面（按 ESC 退出）">⤢ 全屏</button>
+                <button id="btnVncReconnect" class="btn btn-ghost btn-xs">重连</button>
+                <button id="btnCloseVnc" class="btn btn-secondary btn-xs">返回终端</button>
+              </div>
+            </div>
+            <div id="vncScreen" class="vnc-screen"></div>
+          </div>
+        </section>
+
+        <!-- SFTP Remote Location & Upload Drawer -->
+        <aside id="sftpDrawer" class="sftp-drawer hidden">
+          <div class="sftp-header">
+            <div class="sftp-title-row">
+              <span class="sftp-title">远程目录与文件上传</span>
+              <button id="btnCloseSftp" class="icon-btn" title="关闭面板">✕</button>
+            </div>
+
+            <div class="sftp-path-bar">
+              <input id="sftpPathInput" type="text" placeholder="/home/user" spellcheck="false" />
+              <button id="btnSftpGo" class="btn btn-ghost btn-xs">进入</button>
+            </div>
+
+            <div class="sftp-toolbar">
+              <button id="btnSftpUp" class="btn btn-ghost btn-xs" title="返回上一级目录">↑ 上级</button>
+              <button id="btnSftpSyncCwd" class="btn btn-ghost btn-xs" title="同步终端当前所在目录">定位终端目录</button>
+              <button id="btnSftpNewFolder" class="btn btn-ghost btn-xs" title="在当前目录新建文件夹">+ 文件夹</button>
+              <button id="btnSftpRefresh" class="btn btn-ghost btn-xs" title="刷新列表">刷新</button>
+            </div>
+
+            <div id="sftpBreadcrumb" class="sftp-breadcrumb"></div>
+          </div>
+
+          <!-- Upload Action & Dropzone -->
+          <div id="sftpDropzone" class="sftp-dropzone">
+            <button id="btnUploadFiles" class="btn btn-primary btn-block">上传文件到当前目录</button>
+            <div class="dropzone-hint">或直接拖拽本地文件到此区域上传</div>
+          </div>
+
+          <!-- Active Upload Progress -->
+          <div id="uploadList" class="upload-list hidden"></div>
+
+          <!-- Remote Directory Listing -->
+          <div id="sftpStatus" class="sftp-status hidden"></div>
+          <div id="sftpFileList" class="sftp-file-list"></div>
+        </aside>
+      </div>
+    </main>
+  </div>
+
+  <!-- Floating Exit Fullscreen Button (visible only in fullscreen mode) -->
+  <button id="btnExitFullscreen" class="floating-exit-fs hidden" title="退出全屏并恢复默认界面 (ESC)">
+    ❐ 恢复默认 (ESC)
+  </button>
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="toast-container"></div>
+
+  <!-- Modal: Add / Edit Host -->
+  <div id="hostModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="hostModalTitle">新建 SSH 连接</h3>
+        <button class="icon-btn modal-close" data-close="hostModal">✕</button>
+      </div>
+      <form id="hostForm" class="modal-body">
+        <input type="hidden" id="fieldHostId" />
+        <div class="form-group">
+          <label for="fieldName">显示名称（选填）</label>
+          <input id="fieldName" type="text" placeholder="例如：生产服务器 / 测试机（留空自动生成）" />
+        </div>
+        <div class="form-row">
+          <div class="form-group flex-3">
+            <label for="fieldHost">主机地址 / IP *</label>
+            <input id="fieldHost" type="text" placeholder="192.168.1.100" required />
+          </div>
+          <div class="form-group flex-1">
+            <label for="fieldPort">端口</label>
+            <input id="fieldPort" type="number" min="1" max="65535" value="22" required />
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="fieldUsername">用户名 *</label>
+          <input id="fieldUsername" type="text" placeholder="root" required />
+        </div>
+        <div class="form-group">
+          <label for="fieldPassword">密码</label>
+          <div class="password-input-wrap">
+            <input id="fieldPassword" type="password" placeholder="输入登录密码（本地加密保存）" />
+            <button type="button" id="btnTogglePassword" class="btn btn-ghost btn-xs">显示</button>
+          </div>
+          <small id="passwordHint" class="field-hint hidden">留空表示保持已保存的密码不变</small>
+        </div>
+
+        <div class="form-group vnc-toggle-box">
+          <label class="checkbox-label">
+            <input id="fieldEnableVnc" type="checkbox" />
+            <span>标记为支持远程桌面（VNC / UOS 20 桌面控制）</span>
+          </label>
+          <div id="vncConfigFields" class="vnc-config-fields hidden">
+            <div class="form-row">
+              <div class="form-group flex-1">
+                <label for="fieldVncPort">远程 VNC 端口</label>
+                <input id="fieldVncPort" type="number" min="1" max="65535" value="5900" />
+              </div>
+              <div class="form-group flex-3">
+                <label for="fieldVncPassword">VNC 密码（选填）</label>
+                <input id="fieldVncPassword" type="password" placeholder="使用离线包默认无需填写（走 SSH 隧道）" />
+                <small id="vncPasswordHint" class="field-hint hidden">留空表示保持已保存的 VNC 密码不变</small>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close="hostModal">取消</button>
+          <button type="submit" id="btnSaveOnly" class="btn btn-secondary">仅保存</button>
+          <button type="button" id="btnSaveAndConnect" class="btn btn-primary">保存并连接</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Quick Rename -->
+  <div id="renameModal" class="modal-backdrop hidden">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h3>修改显示名称</h3>
+        <button class="icon-btn modal-close" data-close="renameModal">✕</button>
+      </div>
+      <form id="renameForm" class="modal-body">
+        <input type="hidden" id="renameHostId" />
+        <div class="form-group">
+          <label for="renameInput">新的显示名称</label>
+          <input id="renameInput" type="text" required placeholder="输入机器显示名称" />
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close="renameModal">取消</button>
+          <button type="submit" class="btn btn-primary">确定修改</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: New Remote Folder -->
+  <div id="mkdirModal" class="modal-backdrop hidden">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h3>新建远程文件夹</h3>
+        <button class="icon-btn modal-close" data-close="mkdirModal">✕</button>
+      </div>
+      <form id="mkdirForm" class="modal-body">
+        <div class="form-group">
+          <label for="mkdirInput">文件夹名称</label>
+          <input id="mkdirInput" type="text" required placeholder="输入文件夹名" />
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close="mkdirModal">取消</button>
+          <button type="submit" class="btn btn-primary">创建</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="../../node_modules/@xterm/xterm/lib/xterm.js"></script>
+  <script src="../../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+  <script src="./renderer.js"></script>
+</body>
+</html>
