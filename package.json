@@ -25,6 +25,7 @@
     "appId": "com.simplessh.client",
     "productName": "SimpleSSH",
     "npmRebuild": false,
+    "afterPack": "scripts/afterPack.js",
     "directories": {
       "output": "dist"
     },
