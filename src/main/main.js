@@ -64,6 +64,9 @@ function registerIpcHandlers() {
   ipcMain.handle('hosts:list', () => hostStore.listHosts());
   ipcMain.handle('hosts:save', (_event, payload) => hostStore.saveHost(payload));
   ipcMain.handle('hosts:rename', (_event, { id, name }) => hostStore.renameHost(id, name));
+  ipcMain.handle('hosts:move-group', (_event, { hostId, groupId }) =>
+    hostStore.moveHostToGroup(hostId, groupId)
+  );
   ipcMain.handle('hosts:delete', (_event, id) => hostStore.deleteHost(id));
   ipcMain.handle('hosts:get', (_event, id) => {
     const full = hostStore.getHostWithCredentials(id);
@@ -80,8 +83,24 @@ function registerIpcHandlers() {
       enableVnc: Boolean(full.enableVnc),
       vncPort: full.vncPort || 5900,
       hasVncPassword: Boolean(full.vncPassword),
+      groupId: full.groupId || null,
+      jumpHostId: full.jumpHostId || null,
+      customJump: full.customJump
+        ? {
+            host: full.customJump.host,
+            port: full.customJump.port,
+            username: full.customJump.username,
+            hasPassword: Boolean(full.customJump.password),
+          }
+        : null,
     };
   });
+
+  // Group (Folder) CRUD
+  ipcMain.handle('groups:list', () => hostStore.listGroups());
+  ipcMain.handle('groups:create', (_event, name) => hostStore.createGroup(name));
+  ipcMain.handle('groups:rename', (_event, { id, name }) => hostStore.renameGroup(id, name));
+  ipcMain.handle('groups:delete', (_event, id) => hostStore.deleteGroup(id));
 
   // Window size controls (maximize / restore default size)
   ipcMain.handle('window:toggle-maximize', () => {
@@ -128,13 +147,12 @@ function registerIpcHandlers() {
     return true;
   });
 
-  // SSH lifecycle
+  // SSH lifecycle (automatically resolves jump host chain if configured)
   ipcMain.handle('ssh:connect-host', async (_event, { hostId, cols, rows }) => {
-    const config = hostStore.getHostWithCredentials(hostId);
-    if (!config) {
-      throw new Error('找不到该主机配置');
-    }
-    return sshManager.connect(config, { cols, rows });
+    const chain = hostStore.resolveJumpChain(hostId);
+    const targetConfig = chain[chain.length - 1];
+    const jumpConfigs = chain.slice(0, -1);
+    return sshManager.connect(targetConfig, { cols, rows, jumpConfigs });
   });
 
   ipcMain.handle('ssh:connect-direct', async (_event, { config, cols, rows }) => {

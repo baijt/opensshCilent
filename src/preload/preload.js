@@ -10,7 +10,14 @@ contextBridge.exposeInMainWorld('sshAPI', {
   getHost: (id) => ipcRenderer.invoke('hosts:get', id),
   saveHost: (payload) => ipcRenderer.invoke('hosts:save', payload),
   renameHost: (id, name) => ipcRenderer.invoke('hosts:rename', { id, name }),
+  moveHostToGroup: (hostId, groupId) => ipcRenderer.invoke('hosts:move-group', { hostId, groupId }),
   deleteHost: (id) => ipcRenderer.invoke('hosts:delete', id),
+
+  // Groups (Folders)
+  listGroups: () => ipcRenderer.invoke('groups:list'),
+  createGroup: (name) => ipcRenderer.invoke('groups:create', name),
+  renameGroup: (id, name) => ipcRenderer.invoke('groups:rename', { id, name }),
+  deleteGroup: (id) => ipcRenderer.invoke('groups:delete', id),
 
   // SSH sessions
   connectHost: (hostId, cols, rows) =>

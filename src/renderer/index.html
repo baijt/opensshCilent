@@ -16,7 +16,10 @@
           <span class="brand-dot"></span>
           <span class="brand-title">SimpleSSH</span>
         </div>
-        <button id="btnAddHost" class="btn btn-primary btn-sm" title="添加新主机">+ 新建</button>
+        <div class="sidebar-header-actions">
+          <button id="btnAddGroup" class="btn btn-ghost btn-sm" title="新建文件夹分组">📁+</button>
+          <button id="btnAddHost" class="btn btn-primary btn-sm" title="添加新主机">+ 新建</button>
+        </div>
       </div>
 
       <div class="sidebar-search">
@@ -26,7 +29,7 @@
       <div id="hostList" class="host-list"></div>
 
       <div class="sidebar-footer">
-        <span>点击主机直接连接</span>
+        <span>点击直连 · 支持拖拽主机到分组</span>
       </div>
     </aside>
 
@@ -168,6 +171,47 @@
           <small id="passwordHint" class="field-hint hidden">留空表示保持已保存的密码不变</small>
         </div>
 
+        <div class="form-row">
+          <div class="form-group flex-1">
+            <label for="fieldGroupId">所属分组</label>
+            <select id="fieldGroupId">
+              <option value="">未分组</option>
+            </select>
+          </div>
+          <div class="form-group flex-1">
+            <label for="fieldJumpHostId">跳板机 / 中转连接（选填）</label>
+            <select id="fieldJumpHostId">
+              <option value="">直连（不使用跳板机）</option>
+              <option value="__custom__">手动填写中转主机（IP/用户/密码）</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="customJumpFields" class="custom-jump-box hidden">
+          <div class="custom-jump-title">中转主机配置（先连此台，再自动跳转目标主机）</div>
+          <div class="form-row">
+            <div class="form-group flex-3">
+              <label for="fieldJumpHost">中转机地址 / IP *</label>
+              <input id="fieldJumpHost" type="text" placeholder="例如：10.1.11.1" />
+            </div>
+            <div class="form-group flex-1">
+              <label for="fieldJumpPort">端口</label>
+              <input id="fieldJumpPort" type="number" min="1" max="65535" value="22" />
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-group flex-1">
+              <label for="fieldJumpUsername">中转机用户名 *</label>
+              <input id="fieldJumpUsername" type="text" placeholder="root" value="root" />
+            </div>
+            <div class="form-group flex-1">
+              <label for="fieldJumpPassword">中转机密码</label>
+              <input id="fieldJumpPassword" type="password" placeholder="输入中转机密码" />
+              <small id="jumpPasswordHint" class="field-hint hidden">留空表示保持原中转密码不变</small>
+            </div>
+          </div>
+        </div>
+
         <div class="form-group vnc-toggle-box">
           <label class="checkbox-label">
             <input id="fieldEnableVnc" type="checkbox" />
@@ -212,6 +256,27 @@
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost" data-close="renameModal">取消</button>
           <button type="submit" class="btn btn-primary">确定修改</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Create / Rename Group -->
+  <div id="groupModal" class="modal-backdrop hidden">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h3 id="groupModalTitle">新建文件夹分组</h3>
+        <button class="icon-btn modal-close" data-close="groupModal">✕</button>
+      </div>
+      <form id="groupForm" class="modal-body">
+        <input type="hidden" id="groupModalId" />
+        <div class="form-group">
+          <label for="groupNameInput">分组名称</label>
+          <input id="groupNameInput" type="text" required placeholder="例如：生产环境 / 内网机器 / UOS20" />
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close="groupModal">取消</button>
+          <button type="submit" class="btn btn-primary">确定</button>
         </div>
       </form>
     </div>

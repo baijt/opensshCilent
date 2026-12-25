@@ -12,7 +12,121 @@ class SSHManager {
     this.vncBridges = new Map();
   }
 
-  connect(config, { cols = 100, rows = 30 } = {}) {
+  _connectRawClient(config, sock = null) {
+    return new Promise((resolve, reject) => {
+      const client = new Client();
+      let settled = false;
+
+      client.on('ready', () => {
+        if (!settled) {
+          settled = true;
+          resolve(client);
+        }
+      });
+
+      client.on('error', (err) => {
+        if (!settled) {
+          settled = true;
+          try {
+            client.destroy();
+          } catch {
+            // ignore
+          }
+          reject(err);
+        }
+      });
+
+      client.on('keyboard-interactive', (_name, _instructions, _lang, prompts, finish) => {
+        if (prompts.length > 0 && config.password) {
+          finish(prompts.map(() => config.password));
+        } else {
+          finish([]);
+        }
+      });
+
+      const opts = {
+        username: config.username,
+        password: config.password,
+        readyTimeout: 15000,
+        keepaliveInterval: 15000,
+        keepaliveCountMax: 3,
+        tryKeyboard: true,
+      };
+      if (sock) {
+        opts.sock = sock;
+      } else {
+        opts.host = config.host;
+        opts.port = Number(config.port) || 22;
+      }
+
+      try {
+        client.connect(opts);
+      } catch (err) {
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      }
+    });
+  }
+
+  _forwardThroughClient(client, targetHost, targetPort) {
+    return new Promise((resolve, reject) => {
+      client.forwardOut('127.0.0.1', 0, targetHost, Number(targetPort) || 22, (err, stream) => {
+        if (err) return reject(err);
+        resolve(stream);
+      });
+    });
+  }
+
+  async _establishJumpTunnel(jumpConfigs, targetHost, targetPort) {
+    const jumpClients = [];
+    let currentSock = null;
+
+    try {
+      for (let i = 0; i < jumpConfigs.length; i++) {
+        const hop = jumpConfigs[i];
+        let hopClient;
+        try {
+          hopClient = await this._connectRawClient(hop, currentSock);
+        } catch (err) {
+          throw new Error(`中转主机「${hop.name || hop.host}」连接失败: ${this._formatError(err)}`);
+        }
+        jumpClients.push(hopClient);
+
+        const nextHost = i + 1 < jumpConfigs.length ? jumpConfigs[i + 1].host : targetHost;
+        const nextPort = i + 1 < jumpConfigs.length ? jumpConfigs[i + 1].port : targetPort;
+        try {
+          currentSock = await this._forwardThroughClient(hopClient, nextHost, nextPort);
+        } catch (err) {
+          throw new Error(
+            `经由「${hop.name || hop.host}」转发到 ${nextHost}:${nextPort || 22} 失败: ${err.message}`
+          );
+        }
+      }
+      return { sock: currentSock, jumpClients };
+    } catch (err) {
+      for (const c of jumpClients.reverse()) {
+        try {
+          c.destroy();
+        } catch {
+          // ignore
+        }
+      }
+      throw err;
+    }
+  }
+
+  async connect(config, { cols = 100, rows = 30, jumpConfigs = [] } = {}) {
+    let tunnelSock = null;
+    let jumpClients = [];
+
+    if (Array.isArray(jumpConfigs) && jumpConfigs.length > 0) {
+      const tunnel = await this._establishJumpTunnel(jumpConfigs, config.host, config.port);
+      tunnelSock = tunnel.sock;
+      jumpClients = tunnel.jumpClients;
+    }
+
     return new Promise((resolve, reject) => {
       const sessionId = crypto.randomUUID();
       const client = new Client();
@@ -25,6 +139,7 @@ class SSHManager {
         port: config.port || 22,
         username: config.username,
         client,
+        jumpClients,
         stream: null,
         sftp: null,
         homeDir: '/',
@@ -129,16 +244,21 @@ class SSHManager {
       });
 
       try {
-        client.connect({
-          host: config.host,
-          port: Number(config.port) || 22,
+        const connectOpts = {
           username: config.username,
           password: config.password,
           readyTimeout: 15000,
           keepaliveInterval: 15000,
           keepaliveCountMax: 3,
           tryKeyboard: true,
-        });
+        };
+        if (tunnelSock) {
+          connectOpts.sock = tunnelSock;
+        } else {
+          connectOpts.host = config.host;
+          connectOpts.port = Number(config.port) || 22;
+        }
+        client.connect(connectOpts);
 
         // Support servers that use keyboard-interactive for password auth
         client.on('keyboard-interactive', (_name, _instructions, _lang, prompts, finish) => {
@@ -598,6 +718,16 @@ class SSHManager {
       session.client.destroy();
     } catch {
       // ignore
+    }
+    if (Array.isArray(session.jumpClients)) {
+      for (const jc of session.jumpClients.slice().reverse()) {
+        try {
+          jc.end();
+          jc.destroy();
+        } catch {
+          // ignore
+        }
+      }
     }
   }
 

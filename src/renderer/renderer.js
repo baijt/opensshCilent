@@ -3,9 +3,32 @@
   const TerminalCtor = window.Terminal;
   const FitAddonCtor = window.FitAddon && window.FitAddon.FitAddon;
 
+  const COLLAPSED_STORAGE_KEY = 'simplessh_collapsed_groups';
+
+  function loadCollapsedGroups() {
+    try {
+      const raw = localStorage.getItem(COLLAPSED_STORAGE_KEY);
+      const arr = JSON.parse(raw || '[]');
+      return new Set(Array.isArray(arr) ? arr : []);
+    } catch {
+      return new Set();
+    }
+  }
+
+  function persistCollapsedGroups() {
+    try {
+      localStorage.setItem(COLLAPSED_STORAGE_KEY, JSON.stringify(Array.from(state.collapsedGroups)));
+    } catch {
+      // ignore
+    }
+  }
+
   // App state
   const state = {
     hosts: [],
+    groups: [],
+    collapsedGroups: loadCollapsedGroups(),
+    dragHostId: null,
     searchQuery: '',
     sessions: new Map(), // sessionId -> { id, hostId, name, host, port, username, enableVnc, vncPort, status, cwd, sftpPath, term, fitAddon, paneEl }
     activeSessionId: null,
@@ -26,6 +49,7 @@
   const dom = {
     hostList: document.getElementById('hostList'),
     hostSearchInput: document.getElementById('hostSearchInput'),
+    btnAddGroup: document.getElementById('btnAddGroup'),
     btnAddHost: document.getElementById('btnAddHost'),
     btnEmptyAddHost: document.getElementById('btnEmptyAddHost'),
     tabBar: document.getElementById('tabBar'),
@@ -75,12 +99,27 @@
     fieldPassword: document.getElementById('fieldPassword'),
     btnTogglePassword: document.getElementById('btnTogglePassword'),
     passwordHint: document.getElementById('passwordHint'),
+    fieldGroupId: document.getElementById('fieldGroupId'),
+    fieldJumpHostId: document.getElementById('fieldJumpHostId'),
+    customJumpFields: document.getElementById('customJumpFields'),
+    fieldJumpHost: document.getElementById('fieldJumpHost'),
+    fieldJumpPort: document.getElementById('fieldJumpPort'),
+    fieldJumpUsername: document.getElementById('fieldJumpUsername'),
+    fieldJumpPassword: document.getElementById('fieldJumpPassword'),
+    jumpPasswordHint: document.getElementById('jumpPasswordHint'),
     fieldEnableVnc: document.getElementById('fieldEnableVnc'),
     vncConfigFields: document.getElementById('vncConfigFields'),
     fieldVncPort: document.getElementById('fieldVncPort'),
     fieldVncPassword: document.getElementById('fieldVncPassword'),
     vncPasswordHint: document.getElementById('vncPasswordHint'),
     btnSaveAndConnect: document.getElementById('btnSaveAndConnect'),
+
+    // Group modal
+    groupModal: document.getElementById('groupModal'),
+    groupModalTitle: document.getElementById('groupModalTitle'),
+    groupForm: document.getElementById('groupForm'),
+    groupModalId: document.getElementById('groupModalId'),
+    groupNameInput: document.getElementById('groupNameInput'),
 
     // Rename modal
     renameModal: document.getElementById('renameModal'),
@@ -120,116 +159,388 @@
     document.getElementById(id).classList.add('hidden');
   }
 
-  // ==================== Hosts Management ====================
+  // ==================== Hosts & Groups Management ====================
   async function loadHosts() {
-    state.hosts = await api.listHosts();
+    const [groups, hosts] = await Promise.all([api.listGroups(), api.listHosts()]);
+    state.groups = groups;
+    state.hosts = hosts;
     renderHostList();
+  }
+
+  function createHostItemElement(host, hostById) {
+    const jumpHost = host.jumpHostId ? hostById.get(host.jumpHostId) : null;
+    const customJump = !jumpHost && host.customJump && host.customJump.host ? host.customJump : null;
+    const jumpLabel = jumpHost ? jumpHost.name : customJump ? customJump.host : '';
+
+    const item = document.createElement('div');
+    item.className = 'host-item';
+    item.draggable = true;
+    item.title = jumpLabel
+      ? `点击经由「${jumpLabel}」中转连接 ${host.username}@${host.host}:${host.port}`
+      : `点击连接 ${host.username}@${host.host}:${host.port}`;
+
+    item.addEventListener('dragstart', (e) => {
+      state.dragHostId = host.id;
+      item.classList.add('dragging');
+      const dz = document.getElementById('ungroupDropzone');
+      if (dz) dz.classList.remove('hidden');
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', host.id);
+      }
+    });
+
+    item.addEventListener('dragend', () => {
+      state.dragHostId = null;
+      item.classList.remove('dragging');
+      const dz = document.getElementById('ungroupDropzone');
+      if (dz) dz.classList.add('hidden');
+    });
+
+    const info = document.createElement('div');
+    info.className = 'host-item-info';
+
+    const nameRow = document.createElement('div');
+    nameRow.className = 'host-name-row';
+
+    const nameEl = document.createElement('div');
+    nameEl.className = 'host-item-name';
+    nameEl.textContent = host.name;
+    nameRow.appendChild(nameEl);
+
+    if (jumpLabel) {
+      const jumpBadge = document.createElement('span');
+      jumpBadge.className = 'host-badge-jump';
+      jumpBadge.textContent = '中转';
+      jumpBadge.title = jumpHost
+        ? `经由 ${jumpHost.name} (${jumpHost.host}) 中转`
+        : `经由 ${customJump.username}@${customJump.host}:${customJump.port} 中转`;
+      nameRow.appendChild(jumpBadge);
+    }
+
+    if (host.enableVnc) {
+      const badge = document.createElement('span');
+      badge.className = 'host-badge-vnc';
+      badge.textContent = '桌面';
+      badge.title = `已标记支持远程桌面 (端口 ${host.vncPort || 5900})`;
+      nameRow.appendChild(badge);
+    }
+
+    const subEl = document.createElement('div');
+    subEl.className = 'host-item-sub';
+    subEl.textContent = jumpLabel
+      ? `${host.username}@${host.host}:${host.port} ⇄ ${jumpLabel}`
+      : `${host.username}@${host.host}:${host.port}`;
+
+    info.appendChild(nameRow);
+    info.appendChild(subEl);
+
+    const actions = document.createElement('div');
+    actions.className = 'host-item-actions';
+
+    const btnRename = document.createElement('button');
+    btnRename.className = 'icon-btn';
+    btnRename.title = '修改显示名称';
+    btnRename.textContent = '✎';
+    btnRename.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openRenameModal(host);
+    });
+
+    const btnEdit = document.createElement('button');
+    btnEdit.className = 'icon-btn';
+    btnEdit.title = '编辑连接配置';
+    btnEdit.textContent = '⚙';
+    btnEdit.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openEditHostModal(host.id);
+    });
+
+    const btnDelete = document.createElement('button');
+    btnDelete.className = 'icon-btn danger';
+    btnDelete.title = '删除主机';
+    btnDelete.textContent = '✕';
+    btnDelete.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const confirmed = window.confirm(`确定删除已保存的主机「${host.name}」吗？`);
+      if (!confirmed) return;
+      await api.deleteHost(host.id);
+      showToast(`已删除 ${host.name}`);
+      await loadHosts();
+    });
+
+    actions.appendChild(btnRename);
+    actions.appendChild(btnEdit);
+    actions.appendChild(btnDelete);
+
+    item.appendChild(info);
+    item.appendChild(actions);
+
+    item.addEventListener('click', () => {
+      connectSavedHost(host);
+    });
+
+    return item;
+  }
+
+  function bindGroupDropTarget(el, targetGroupId) {
+    el.addEventListener('dragover', (e) => {
+      if (!state.dragHostId) return;
+      e.preventDefault();
+      el.classList.add('drag-over');
+    });
+    el.addEventListener('dragleave', () => {
+      el.classList.remove('drag-over');
+    });
+    el.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      el.classList.remove('drag-over');
+      const hostId = state.dragHostId;
+      state.dragHostId = null;
+      if (!hostId) return;
+      try {
+        await api.moveHostToGroup(hostId, targetGroupId);
+        if (targetGroupId && state.collapsedGroups.has(targetGroupId)) {
+          state.collapsedGroups.delete(targetGroupId);
+          persistCollapsedGroups();
+        }
+        await loadHosts();
+        showToast(targetGroupId ? '已移动到该分组' : '已移回未分组');
+      } catch (err) {
+        showToast(err.message || '移动失败', 'error');
+      }
+    });
   }
 
   function renderHostList() {
     const q = state.searchQuery.trim().toLowerCase();
-    const list = q
-      ? state.hosts.filter(
-          (h) =>
+    const hostById = new Map(state.hosts.map((h) => [h.id, h]));
+    const filteredHosts = q
+      ? state.hosts.filter((h) => {
+          const jump = h.jumpHostId ? hostById.get(h.jumpHostId) : null;
+          return (
             h.name.toLowerCase().includes(q) ||
             h.host.toLowerCase().includes(q) ||
-            h.username.toLowerCase().includes(q)
-        )
+            h.username.toLowerCase().includes(q) ||
+            (jump && jump.name.toLowerCase().includes(q))
+          );
+        })
       : state.hosts;
 
     dom.hostList.innerHTML = '';
 
-    if (list.length === 0) {
+    if (state.hosts.length === 0 && state.groups.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'host-empty';
-      empty.textContent = state.hosts.length === 0
-        ? '暂无保存的主机\n点击右上角「+ 新建」添加'
-        : '没有匹配的主机';
+      empty.textContent = '暂无保存的主机\n点击右上角「+ 新建」添加\n或点击「📁+」创建文件夹分组';
       dom.hostList.appendChild(empty);
       return;
     }
 
-    for (const host of list) {
-      const item = document.createElement('div');
-      item.className = 'host-item';
-      item.title = `点击连接 ${host.username}@${host.host}:${host.port}`;
+    if (q && filteredHosts.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'host-empty';
+      empty.textContent = '没有匹配的主机';
+      dom.hostList.appendChild(empty);
+      return;
+    }
 
-      const info = document.createElement('div');
-      info.className = 'host-item-info';
+    const validGroupIds = new Set(state.groups.map((g) => g.id));
 
-      const nameRow = document.createElement('div');
-      nameRow.className = 'host-name-row';
+    // Render each folder group (Xshell-style)
+    for (const group of state.groups) {
+      const members = filteredHosts.filter((h) => h.groupId === group.id);
+      if (q && members.length === 0) continue;
 
-      const nameEl = document.createElement('div');
-      nameEl.className = 'host-item-name';
-      nameEl.textContent = host.name;
-      nameRow.appendChild(nameEl);
+      const isCollapsed = !q && state.collapsedGroups.has(group.id);
 
-      if (host.enableVnc) {
-        const badge = document.createElement('span');
-        badge.className = 'host-badge-vnc';
-        badge.textContent = '桌面';
-        badge.title = `已标记支持远程桌面 (端口 ${host.vncPort || 5900})`;
-        nameRow.appendChild(badge);
-      }
+      const block = document.createElement('div');
+      block.className = 'group-block';
 
-      const subEl = document.createElement('div');
-      subEl.className = 'host-item-sub';
-      subEl.textContent = `${host.username}@${host.host}:${host.port}`;
+      const header = document.createElement('div');
+      header.className = 'group-header';
+      bindGroupDropTarget(header, group.id);
 
-      info.appendChild(nameRow);
-      info.appendChild(subEl);
+      const main = document.createElement('div');
+      main.className = 'group-header-main';
+
+      const chevron = document.createElement('span');
+      chevron.className = 'group-chevron';
+      chevron.textContent = isCollapsed ? '▸' : '▾';
+
+      const folderIcon = document.createElement('span');
+      folderIcon.className = 'group-folder-icon';
+      folderIcon.textContent = isCollapsed ? '📁' : '📂';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'group-name';
+      nameEl.textContent = group.name;
+
+      const countEl = document.createElement('span');
+      countEl.className = 'group-count';
+      countEl.textContent = `(${members.length})`;
+
+      main.appendChild(chevron);
+      main.appendChild(folderIcon);
+      main.appendChild(nameEl);
+      main.appendChild(countEl);
 
       const actions = document.createElement('div');
-      actions.className = 'host-item-actions';
+      actions.className = 'group-actions';
 
-      const btnRename = document.createElement('button');
-      btnRename.className = 'icon-btn';
-      btnRename.title = '修改显示名称';
-      btnRename.textContent = '✎';
-      btnRename.addEventListener('click', (e) => {
+      const btnNewInGroup = document.createElement('button');
+      btnNewInGroup.className = 'icon-btn';
+      btnNewInGroup.title = `在「${group.name}」中新建主机`;
+      btnNewInGroup.textContent = '+';
+      btnNewInGroup.addEventListener('click', (e) => {
         e.stopPropagation();
-        openRenameModal(host);
+        openAddHostModal(group.id);
       });
 
-      const btnEdit = document.createElement('button');
-      btnEdit.className = 'icon-btn';
-      btnEdit.title = '编辑连接配置';
-      btnEdit.textContent = '⚙';
-      btnEdit.addEventListener('click', (e) => {
+      const btnRenameGroup = document.createElement('button');
+      btnRenameGroup.className = 'icon-btn';
+      btnRenameGroup.title = '重命名分组';
+      btnRenameGroup.textContent = '✎';
+      btnRenameGroup.addEventListener('click', (e) => {
         e.stopPropagation();
-        openEditHostModal(host.id);
+        openRenameGroupModal(group);
       });
 
-      const btnDelete = document.createElement('button');
-      btnDelete.className = 'icon-btn danger';
-      btnDelete.title = '删除主机';
-      btnDelete.textContent = '✕';
-      btnDelete.addEventListener('click', async (e) => {
+      const btnDeleteGroup = document.createElement('button');
+      btnDeleteGroup.className = 'icon-btn danger';
+      btnDeleteGroup.title = '删除分组（主机将移回未分组）';
+      btnDeleteGroup.textContent = '✕';
+      btnDeleteGroup.addEventListener('click', async (e) => {
         e.stopPropagation();
-        const confirmed = window.confirm(`确定删除已保存的主机「${host.name}」吗？`);
+        const confirmed = window.confirm(
+          `确定删除分组「${group.name}」吗？\n分组内的主机不会被删除，会自动移回「未分组」。`
+        );
         if (!confirmed) return;
-        await api.deleteHost(host.id);
-        showToast(`已删除 ${host.name}`);
+        await api.deleteGroup(group.id);
+        state.collapsedGroups.delete(group.id);
+        persistCollapsedGroups();
+        showToast(`已删除分组「${group.name}」`);
         await loadHosts();
       });
 
-      actions.appendChild(btnRename);
-      actions.appendChild(btnEdit);
-      actions.appendChild(btnDelete);
+      actions.appendChild(btnNewInGroup);
+      actions.appendChild(btnRenameGroup);
+      actions.appendChild(btnDeleteGroup);
 
-      item.appendChild(info);
-      item.appendChild(actions);
+      header.appendChild(main);
+      header.appendChild(actions);
 
-      item.addEventListener('click', () => {
-        connectSavedHost(host);
+      header.addEventListener('click', () => {
+        if (state.collapsedGroups.has(group.id)) {
+          state.collapsedGroups.delete(group.id);
+        } else {
+          state.collapsedGroups.add(group.id);
+        }
+        persistCollapsedGroups();
+        renderHostList();
       });
 
-      dom.hostList.appendChild(item);
+      const children = document.createElement('div');
+      children.className = `group-children ${isCollapsed ? 'collapsed' : ''}`;
+
+      if (members.length === 0) {
+        const hint = document.createElement('div');
+        hint.className = 'group-empty-hint';
+        hint.textContent = '空分组，可拖拽主机到此处';
+        children.appendChild(hint);
+      } else {
+        for (const host of members) {
+          children.appendChild(createHostItemElement(host, hostById));
+        }
+      }
+
+      block.appendChild(header);
+      block.appendChild(children);
+      dom.hostList.appendChild(block);
+    }
+
+    // Render ungrouped hosts ONLY when there actually are ungrouped hosts
+    const ungrouped = filteredHosts.filter((h) => !h.groupId || !validGroupIds.has(h.groupId));
+    if (ungrouped.length > 0) {
+      if (state.groups.length > 0) {
+        const ungroupedBlock = document.createElement('div');
+        ungroupedBlock.className = 'group-block';
+
+        const ungroupedCollapsed = !q && state.collapsedGroups.has('__ungrouped__');
+
+        const header = document.createElement('div');
+        header.className = 'group-header';
+        bindGroupDropTarget(header, null);
+
+        const main = document.createElement('div');
+        main.className = 'group-header-main';
+        main.innerHTML = `<span class="group-chevron">${ungroupedCollapsed ? '▸' : '▾'}</span><span class="group-folder-icon">📄</span><span class="group-name">未分组</span><span class="group-count">(${ungrouped.length})</span>`;
+        header.appendChild(main);
+        header.addEventListener('click', () => {
+          if (state.collapsedGroups.has('__ungrouped__')) {
+            state.collapsedGroups.delete('__ungrouped__');
+          } else {
+            state.collapsedGroups.add('__ungrouped__');
+          }
+          persistCollapsedGroups();
+          renderHostList();
+        });
+
+        const children = document.createElement('div');
+        children.className = `group-children ${ungroupedCollapsed ? 'collapsed' : ''}`;
+        for (const host of ungrouped) {
+          children.appendChild(createHostItemElement(host, hostById));
+        }
+
+        ungroupedBlock.appendChild(header);
+        ungroupedBlock.appendChild(children);
+        dom.hostList.appendChild(ungroupedBlock);
+      } else {
+        for (const host of ungrouped) {
+          dom.hostList.appendChild(createHostItemElement(host, hostById));
+        }
+      }
+    } else if (state.groups.length > 0) {
+      // Hidden dropzone that appears only while dragging a host out of a group
+      const dz = document.createElement('div');
+      dz.id = 'ungroupDropzone';
+      dz.className = 'ungroup-dropzone hidden';
+      dz.textContent = '拖到此处移出分组';
+      bindGroupDropTarget(dz, null);
+      dom.hostList.appendChild(dz);
     }
   }
 
-  function openAddHostModal() {
+  function syncCustomJumpVisibility() {
+    const isCustom = dom.fieldJumpHostId.value === '__custom__';
+    dom.customJumpFields.classList.toggle('hidden', !isCustom);
+  }
+
+  function populateHostFormSelects(editingHostId = null, selectedGroupId = '', selectedJumpValue = '') {
+    dom.fieldGroupId.innerHTML = '<option value="">未分组</option>';
+    for (const g of state.groups) {
+      const opt = document.createElement('option');
+      opt.value = g.id;
+      opt.textContent = g.name;
+      dom.fieldGroupId.appendChild(opt);
+    }
+    dom.fieldGroupId.value = selectedGroupId || '';
+
+    dom.fieldJumpHostId.innerHTML =
+      '<option value="">直连（不使用跳板机）</option>' +
+      '<option value="__custom__">手动填写中转主机（IP/用户/密码）</option>';
+    for (const h of state.hosts) {
+      if (editingHostId && h.id === editingHostId) continue;
+      const opt = document.createElement('option');
+      opt.value = h.id;
+      opt.textContent = `已有主机：${h.name} (${h.username}@${h.host}:${h.port})`;
+      dom.fieldJumpHostId.appendChild(opt);
+    }
+    dom.fieldJumpHostId.value = selectedJumpValue || '';
+    syncCustomJumpVisibility();
+  }
+
+  function openAddHostModal(defaultGroupId = '') {
     dom.hostModalTitle.textContent = '新建 SSH 连接';
     dom.fieldHostId.value = '';
     dom.fieldName.value = '';
@@ -240,6 +551,12 @@
     dom.fieldPassword.type = 'password';
     dom.btnTogglePassword.textContent = '显示';
     dom.passwordHint.classList.add('hidden');
+    dom.fieldJumpHost.value = '';
+    dom.fieldJumpPort.value = '22';
+    dom.fieldJumpUsername.value = 'root';
+    dom.fieldJumpPassword.value = '';
+    dom.jumpPasswordHint.classList.add('hidden');
+    populateHostFormSelects(null, typeof defaultGroupId === 'string' ? defaultGroupId : '', '');
     dom.fieldEnableVnc.checked = false;
     dom.vncConfigFields.classList.add('hidden');
     dom.fieldVncPort.value = '5900';
@@ -262,6 +579,16 @@
     dom.fieldPassword.type = 'password';
     dom.btnTogglePassword.textContent = '显示';
     dom.passwordHint.classList.toggle('hidden', !host.hasPassword);
+
+    const hasCustomJump = !host.jumpHostId && host.customJump && host.customJump.host;
+    const jumpVal = host.jumpHostId || (hasCustomJump ? '__custom__' : '');
+    dom.fieldJumpHost.value = hasCustomJump ? host.customJump.host : '';
+    dom.fieldJumpPort.value = hasCustomJump ? String(host.customJump.port || 22) : '22';
+    dom.fieldJumpUsername.value = hasCustomJump ? host.customJump.username || 'root' : 'root';
+    dom.fieldJumpPassword.value = '';
+    dom.jumpPasswordHint.classList.toggle('hidden', !(hasCustomJump && host.customJump.hasPassword));
+    populateHostFormSelects(host.id, host.groupId || '', jumpVal);
+
     dom.fieldEnableVnc.checked = Boolean(host.enableVnc);
     dom.vncConfigFields.classList.toggle('hidden', !host.enableVnc);
     dom.fieldVncPort.value = String(host.vncPort || 5900);
@@ -269,6 +596,23 @@
     dom.vncPasswordHint.classList.toggle('hidden', !host.hasVncPassword);
     openModal('hostModal');
     dom.fieldName.focus();
+  }
+
+  function openCreateGroupModal() {
+    dom.groupModalTitle.textContent = '新建文件夹分组';
+    dom.groupModalId.value = '';
+    dom.groupNameInput.value = '';
+    openModal('groupModal');
+    dom.groupNameInput.focus();
+  }
+
+  function openRenameGroupModal(group) {
+    dom.groupModalTitle.textContent = '重命名分组';
+    dom.groupModalId.value = group.id;
+    dom.groupNameInput.value = group.name;
+    openModal('groupModal');
+    dom.groupNameInput.focus();
+    dom.groupNameInput.select();
   }
 
   function openRenameModal(host) {
@@ -280,6 +624,24 @@
   }
 
   async function saveHostFromForm() {
+    const jumpSelectVal = dom.fieldJumpHostId.value;
+    const isCustomJump = jumpSelectVal === '__custom__';
+    let customJump = null;
+    if (isCustomJump) {
+      const jHost = dom.fieldJumpHost.value.trim();
+      const jUser = dom.fieldJumpUsername.value.trim();
+      if (!jHost || !jUser) {
+        showToast('请填写中转主机的 IP 地址和用户名', 'error');
+        return null;
+      }
+      customJump = {
+        host: jHost,
+        port: Number(dom.fieldJumpPort.value) || 22,
+        username: jUser,
+        password: dom.fieldJumpPassword.value,
+      };
+    }
+
     const payload = {
       id: dom.fieldHostId.value || undefined,
       name: dom.fieldName.value.trim(),
@@ -287,6 +649,9 @@
       port: Number(dom.fieldPort.value) || 22,
       username: dom.fieldUsername.value.trim(),
       password: dom.fieldPassword.value,
+      groupId: dom.fieldGroupId.value || null,
+      jumpHostId: isCustomJump ? null : jumpSelectVal || null,
+      customJump,
       enableVnc: dom.fieldEnableVnc.checked,
       vncPort: Number(dom.fieldVncPort.value) || 5900,
       vncPassword: dom.fieldVncPassword.value,
@@ -739,8 +1104,29 @@
     renderHostList();
   });
 
-  dom.btnAddHost.addEventListener('click', openAddHostModal);
-  dom.btnEmptyAddHost.addEventListener('click', openAddHostModal);
+  dom.btnAddGroup.addEventListener('click', openCreateGroupModal);
+  dom.btnAddHost.addEventListener('click', () => openAddHostModal(''));
+  dom.btnEmptyAddHost.addEventListener('click', () => openAddHostModal(''));
+
+  dom.groupForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const id = dom.groupModalId.value;
+    const name = dom.groupNameInput.value.trim();
+    if (!name) return;
+    try {
+      if (id) {
+        await api.renameGroup(id, name);
+        showToast(`分组已重命名为「${name}」`, 'success');
+      } else {
+        await api.createGroup(name);
+        showToast(`已创建分组「${name}」`, 'success');
+      }
+      closeModal('groupModal');
+      await loadHosts();
+    } catch (err) {
+      showToast(err.message || '保存分组失败', 'error');
+    }
+  });
 
   dom.btnTogglePassword.addEventListener('click', () => {
     const isPwd = dom.fieldPassword.type === 'password';
@@ -1110,6 +1496,8 @@
   dom.btnExitFullscreen.addEventListener('click', exitFullscreen);
   api.onWindowMaximizedChanged((isMax) => updateMaximizeButtons(isMax));
   api.onWindowFullscreenChanged((isFs) => applyFullscreenUI(isFs));
+
+  dom.fieldJumpHostId.addEventListener('change', syncCustomJumpVisibility);
 
   dom.fieldEnableVnc.addEventListener('change', () => {
     dom.vncConfigFields.classList.toggle('hidden', !dom.fieldEnableVnc.checked);
