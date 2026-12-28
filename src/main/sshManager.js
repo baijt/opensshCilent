@@ -356,14 +356,137 @@ class SSHManager {
     return session.cwd || session.homeDir || '/';
   }
 
-  // Explicitly sync CWD by asking remote shell or falling back to tracked CWD
-  syncCwdFromTerminal(sessionId) {
-    return new Promise((resolve, reject) => {
+  // Silently query the live CWD of this SSH session's interactive PTY shell via /proc (zero terminal output)
+  probeCwd(sessionId) {
+    return new Promise((resolve) => {
       const session = this.sessions.get(sessionId);
-      if (!session || !session.stream) {
-        return reject(new Error('当前连接未就绪'));
+      if (!session || !session.client || session.status !== 'connected') {
+        return resolve(session ? session.cwd || session.homeDir || '/' : '/');
       }
-      // Check if we can detect pwd via a quick marker command in shell
+
+      const fallback = session.cwd || session.homeDir || '/';
+      const cmd = [
+        'ppid=$PPID',
+        'shell_pid=""',
+        'shell_pts=""',
+        'for p in /proc/[0-9]*; do',
+        '  pid=${p#/proc/}',
+        '  [ "$pid" = "$$" ] && continue',
+        '  [ -r "$p/stat" ] || continue',
+        '  p_ppid=$(awk -F") " \'{print $2}\' "$p/stat" 2>/dev/null | awk \'{print $2}\')',
+        '  if [ "$p_ppid" = "$ppid" ]; then',
+        '    fd0=$(readlink "$p/fd/0" 2>/dev/null || true)',
+        '    case "$fd0" in',
+        '      /dev/pts/*|/dev/tty*) shell_pid="$pid"; shell_pts="$fd0"; break ;;',
+        '    esac',
+        '  fi',
+        'done',
+        'if [ -n "$shell_pid" ]; then',
+        '  cur="$shell_pid"',
+        '  for _ in 1 2 3 4 5; do',
+        '    next=""',
+        '    for p in /proc/[0-9]*; do',
+        '      pid=${p#/proc/}',
+        '      [ -r "$p/stat" ] || continue',
+        '      p_ppid=$(awk -F") " \'{print $2}\' "$p/stat" 2>/dev/null | awk \'{print $2}\')',
+        '      if [ "$p_ppid" = "$cur" ]; then',
+        '        fd0=$(readlink "$p/fd/0" 2>/dev/null || true)',
+        '        if [ "$fd0" = "$shell_pts" ]; then',
+        '          comm=$(cat "$p/comm" 2>/dev/null || true)',
+        '          case "$comm" in',
+        '            bash|zsh|sh|dash|ash|fish|ksh|csh|tcsh|su|sudo) next="$pid"; break ;;',
+        '          esac',
+        '        fi',
+        '      fi',
+        '    done',
+        '    [ -z "$next" ] && break',
+        '    cur="$next"',
+        '  done',
+        '  cwd=$(readlink -f "/proc/$cur/cwd" 2>/dev/null || readlink -f "/proc/$shell_pid/cwd" 2>/dev/null || true)',
+        '  [ -n "$cwd" ] && printf "%s\\n" "$cwd"',
+        'fi',
+      ].join('\n');
+
+      let settled = false;
+      const finish = (detectedPath) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (detectedPath && detectedPath.startsWith('/')) {
+          session.cwd = detectedPath;
+          this.sendEvent('ssh:cwd', { sessionId, cwd: session.cwd });
+          resolve(session.cwd);
+        } else {
+          resolve(fallback);
+        }
+      };
+
+      const timer = setTimeout(() => finish(null), 3000);
+
+      try {
+        session.client.exec(cmd, (err, stream) => {
+          if (err || !stream) return finish(null);
+          let out = '';
+          stream.on('data', (chunk) => {
+            out += chunk.toString('utf8');
+          });
+          stream.stderr.on('data', () => {});
+          stream.on('close', () => {
+            const line = out.trim().split(/\r?\n/).pop() || '';
+            finish(line.trim());
+          });
+          stream.on('error', () => finish(null));
+        });
+      } catch {
+        finish(null);
+      }
+    });
+  }
+
+  // Internal helper returning null when /proc probe is unavailable
+  _probeCwdStrict(sessionId) {
+    return new Promise((resolve) => {
+      const session = this.sessions.get(sessionId);
+      if (!session || !session.client || session.status !== 'connected') {
+        return resolve(null);
+      }
+      const prev = session.cwd;
+      // Reuse probeCwd by checking whether /proc produced a real path
+      const origSend = this.sendEvent;
+      let gotDetected = false;
+      const wrappedSend = (ch, payload) => {
+        if (ch === 'ssh:cwd' && payload && payload.sessionId === sessionId) {
+          gotDetected = true;
+        }
+        return origSend(ch, payload);
+      };
+      this.sendEvent = wrappedSend;
+      this.probeCwd(sessionId)
+        .then((res) => {
+          this.sendEvent = origSend;
+          resolve(gotDetected ? res : null);
+        })
+        .catch(() => {
+          this.sendEvent = origSend;
+          resolve(null);
+        });
+    });
+  }
+
+  // Explicitly sync CWD: try silent /proc probe first, fall back to shell $PWD query
+  async syncCwdFromTerminal(sessionId) {
+    const session = this.sessions.get(sessionId);
+    if (!session || !session.stream) {
+      throw new Error('当前连接未就绪');
+    }
+
+    const probed = await this._probeCwdStrict(sessionId);
+    if (probed) {
+      return probed;
+    }
+
+    // Fallback when /proc is unavailable (e.g. macOS/BSD remote)
+    return new Promise((resolve) => {
       const marker = `__SSH_CWD_${Date.now()}__`;
       let collected = '';
       let done = false;

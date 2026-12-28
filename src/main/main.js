@@ -176,6 +176,10 @@ function registerIpcHandlers() {
     return sshManager.getCwd(sessionId);
   });
 
+  ipcMain.handle('ssh:probe-cwd', async (_event, sessionId) => {
+    return sshManager.probeCwd(sessionId);
+  });
+
   ipcMain.handle('ssh:sync-cwd', async (_event, sessionId) => {
     return sshManager.syncCwdFromTerminal(sessionId);
   });

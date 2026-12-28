@@ -891,8 +891,20 @@
     dom.sftpDrawer.classList.remove('hidden');
     requestAnimationFrame(() => fitActiveTerminal());
 
-    // Open at tracked terminal CWD
-    const targetPath = session.cwd || '/';
+    // Silently probe the live CWD of the interactive shell (works for direct & jump-host sessions)
+    dom.sftpStatus.textContent = '正在获取当前终端目录...';
+    dom.sftpStatus.classList.remove('hidden');
+    let targetPath = session.cwd || '/';
+    try {
+      const liveCwd = await api.probeCwd(session.id);
+      if (liveCwd) {
+        session.cwd = liveCwd;
+        updateCwdUI(session);
+        targetPath = liveCwd;
+      }
+    } catch {
+      // fall back to tracked CWD
+    }
     await loadSftpDirectory(session.id, targetPath);
   }
 

@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('sshAPI', {
   resize: (sessionId, cols, rows) => ipcRenderer.send('ssh:resize', { sessionId, cols, rows }),
   disconnect: (sessionId) => ipcRenderer.invoke('ssh:disconnect', sessionId),
   getCwd: (sessionId) => ipcRenderer.invoke('ssh:get-cwd', sessionId),
+  probeCwd: (sessionId) => ipcRenderer.invoke('ssh:probe-cwd', sessionId),
   syncCwd: (sessionId) => ipcRenderer.invoke('ssh:sync-cwd', sessionId),
 
   // SFTP
