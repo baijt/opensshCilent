@@ -652,6 +652,160 @@ html, body {
   background: #4f46e5;
 }
 
+.btn-batch {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #fcd34d;
+  font-weight: 500;
+}
+
+.btn-batch:hover,
+.btn-batch.active-batch {
+  background: #d97706;
+  border-color: #d97706;
+  color: #fff;
+}
+
+/* Batch Command / Broadcast Bar */
+.batch-bar {
+  background: #141b24;
+  border-top: 1px solid var(--border);
+  padding: 8px 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.batch-bar.live-sync-on {
+  border-top: 2px solid var(--warning);
+  background: #1b1915;
+}
+
+.batch-bar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.batch-targets-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.batch-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #fcd34d;
+  flex-shrink: 0;
+}
+
+.batch-target-list {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.batch-target-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-app);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.batch-target-pill.checked {
+  border-color: var(--primary);
+  background: rgba(59, 130, 246, 0.16);
+  color: var(--text-primary);
+}
+
+.batch-target-pill.disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.batch-target-pill input {
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+.batch-header-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.batch-sync-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.batch-sync-toggle input {
+  accent-color: var(--warning);
+  cursor: pointer;
+}
+
+.batch-bar.live-sync-on .batch-sync-toggle {
+  color: #fcd34d;
+  font-weight: 600;
+}
+
+.batch-input-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.batch-input-row textarea {
+  flex: 1;
+  min-height: 54px;
+  max-height: 160px;
+  resize: vertical;
+  padding: 7px 10px;
+  background: var(--bg-app);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  outline: none;
+  user-select: text;
+}
+
+.batch-input-row textarea:focus {
+  border-color: var(--primary);
+}
+
+.batch-send-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+body.is-fullscreen .batch-bar {
+  display: none !important;
+}
+
 .active-toggle {
   border-color: var(--primary) !important;
   color: #93c5fd !important;

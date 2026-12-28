@@ -146,6 +146,10 @@ class SSHManager {
         cwd: '/',
         status: 'connecting',
         lineBuffer: '',
+        inAltBuffer: false,
+        outBuf: '',
+        outTimer: null,
+        cwdTimer: null,
       };
 
       this.sessions.set(sessionId, session);
@@ -183,13 +187,13 @@ class SSHManager {
 
           stream.on('data', (chunk) => {
             const text = chunk.toString('utf8');
-            this.sendEvent('ssh:data', { sessionId, data: text });
+            this._queueOutput(session, text);
             this._inspectOutputForCwd(session, text);
           });
 
           stream.stderr.on('data', (chunk) => {
             const text = chunk.toString('utf8');
-            this.sendEvent('ssh:data', { sessionId, data: text });
+            this._queueOutput(session, text);
           });
 
           stream.on('close', () => {
@@ -295,45 +299,83 @@ class SSHManager {
     return err.message || 'SSH 连接失败';
   }
 
-  _inspectOutputForCwd(session, text) {
-    // 1. Check OSC 7 sequence: \x1b]7;file://hostname/path\x07
-    const osc7Match = text.match(/\x1b\]7;file:\/\/[^/]*(\/[^\x07\x1b]+)(?:\x07|\x1b\\)/);
-    if (osc7Match && osc7Match[1]) {
-      try {
-        const decoded = decodeURIComponent(osc7Match[1]);
-        if (decoded && decoded !== session.cwd) {
-          session.cwd = decoded;
-          this.sendEvent('ssh:cwd', { sessionId: session.id, cwd: session.cwd });
-        }
-        return;
-      } catch {
-        // ignore malformed URI
-      }
+  _queueOutput(session, text) {
+    session.outBuf += text;
+    if (session.outBuf.length >= 16384) {
+      this._flushOutput(session);
+      return;
     }
+    if (!session.outTimer) {
+      session.outTimer = setTimeout(() => this._flushOutput(session), 8);
+    }
+  }
 
-    // 2. Passive prompt path heuristic (e.g. root@server:/var/log# or user@host:~/app$)
-    session.lineBuffer = (session.lineBuffer + text).slice(-400);
-    const lines = session.lineBuffer.split(/\r?\n/);
-    const lastLine = (lines[lines.length - 1] || '').replace(ANSI_REGEX, '').trim();
+  _flushOutput(session) {
+    if (session.outTimer) {
+      clearTimeout(session.outTimer);
+      session.outTimer = null;
+    }
+    if (!session.outBuf) return;
+    const data = session.outBuf;
+    session.outBuf = '';
+    this.sendEvent('ssh:data', { sessionId: session.id, data });
+  }
 
-    const promptMatch = lastLine.match(/[:\s](~(?:\/[^\s#$%>]*)?|\/[^\s#$%>]*)\s*[#$%>]\s*$/);
-    if (promptMatch && promptMatch[1]) {
-      let candidate = promptMatch[1];
-      if (candidate === '~') {
-        candidate = session.homeDir;
-      } else if (candidate.startsWith('~/')) {
-        candidate = path.posix.join(session.homeDir, candidate.slice(2));
-      }
-      candidate = path.posix.normalize(candidate);
-      if (candidate !== session.cwd && session.sftp) {
-        session.sftp.stat(candidate, (err, stats) => {
-          if (!err && stats && stats.isDirectory()) {
-            session.cwd = candidate;
+  _inspectOutputForCwd(session, text) {
+    // Track alternate screen buffer (vi/vim/less/htop) to skip prompt scanning during full-screen apps
+    if (/\x1b\[\?(?:1049|1047|47)h/.test(text)) {
+      session.inAltBuffer = true;
+    }
+    if (/\x1b\[\?(?:1049|1047|47)l/.test(text)) {
+      session.inAltBuffer = false;
+    }
+    if (session.inAltBuffer) return;
+
+    // 1. Check OSC 7 sequence: \x1b]7;file://hostname/path\x07
+    if (text.includes('\x1b]7;')) {
+      const osc7Match = text.match(/\x1b\]7;file:\/\/[^/]*(\/[^\x07\x1b]+)(?:\x07|\x1b\\)/);
+      if (osc7Match && osc7Match[1]) {
+        try {
+          const decoded = decodeURIComponent(osc7Match[1]);
+          if (decoded && decoded !== session.cwd) {
+            session.cwd = decoded;
             this.sendEvent('ssh:cwd', { sessionId: session.id, cwd: session.cwd });
           }
-        });
+          return;
+        } catch {
+          // ignore malformed URI
+        }
       }
     }
+
+    // 2. Debounced passive prompt path heuristic (avoids regex/SFTP work during rapid scrolling)
+    session.lineBuffer = (session.lineBuffer + text).slice(-400);
+    if (session.cwdTimer) clearTimeout(session.cwdTimer);
+    session.cwdTimer = setTimeout(() => {
+      session.cwdTimer = null;
+      if (session.inAltBuffer || !this.sessions.has(session.id)) return;
+      const lines = session.lineBuffer.split(/\r?\n/);
+      const lastLine = (lines[lines.length - 1] || '').replace(ANSI_REGEX, '').trim();
+
+      const promptMatch = lastLine.match(/[:\s](~(?:\/[^\s#$%>]*)?|\/[^\s#$%>]*)\s*[#$%>]\s*$/);
+      if (promptMatch && promptMatch[1]) {
+        let candidate = promptMatch[1];
+        if (candidate === '~') {
+          candidate = session.homeDir;
+        } else if (candidate.startsWith('~/')) {
+          candidate = path.posix.join(session.homeDir, candidate.slice(2));
+        }
+        candidate = path.posix.normalize(candidate);
+        if (candidate !== session.cwd && session.sftp) {
+          session.sftp.stat(candidate, (err, stats) => {
+            if (!err && stats && stats.isDirectory()) {
+              session.cwd = candidate;
+              this.sendEvent('ssh:cwd', { sessionId: session.id, cwd: session.cwd });
+            }
+          });
+        }
+      }
+    }, 150);
   }
 
   write(sessionId, data) {
@@ -836,6 +878,14 @@ class SSHManager {
     }
     const session = this.sessions.get(sessionId);
     if (!session) return;
+    if (session.outTimer) {
+      clearTimeout(session.outTimer);
+      session.outTimer = null;
+    }
+    if (session.cwdTimer) {
+      clearTimeout(session.cwdTimer);
+      session.cwdTimer = null;
+    }
     this.sessions.delete(sessionId);
     try {
       session.client.destroy();

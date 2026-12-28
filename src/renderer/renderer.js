@@ -2,6 +2,7 @@
   const api = window.sshAPI;
   const TerminalCtor = window.Terminal;
   const FitAddonCtor = window.FitAddon && window.FitAddon.FitAddon;
+  const WebglAddonCtor = window.WebglAddon && window.WebglAddon.WebglAddon;
 
   const COLLAPSED_STORAGE_KEY = 'simplessh_collapsed_groups';
 
@@ -43,6 +44,13 @@
     },
     isMaximized: false,
     isFullscreen: false,
+    batch: {
+      open: false,
+      liveSync: false,
+      unselectedIds: new Set(), // all connected sessions are selected by default unless unchecked
+      history: [],
+      historyIndex: -1,
+    },
   };
 
   // DOM refs
@@ -55,12 +63,21 @@
     tabBar: document.getElementById('tabBar'),
     cwdBadge: document.getElementById('cwdBadge'),
     btnOpenDesktop: document.getElementById('btnOpenDesktop'),
+    btnBatchCmd: document.getElementById('btnBatchCmd'),
     btnOpenLocation: document.getElementById('btnOpenLocation'),
     btnToggleMaximize: document.getElementById('btnToggleMaximize'),
     btnFullscreen: document.getElementById('btnFullscreen'),
     btnExitFullscreen: document.getElementById('btnExitFullscreen'),
     emptyState: document.getElementById('emptyState'),
     terminalContainer: document.getElementById('terminalContainer'),
+    batchBar: document.getElementById('batchBar'),
+    batchTargetList: document.getElementById('batchTargetList'),
+    btnBatchSelectAll: document.getElementById('btnBatchSelectAll'),
+    chkBatchLiveSync: document.getElementById('chkBatchLiveSync'),
+    btnCloseBatch: document.getElementById('btnCloseBatch'),
+    batchCmdInput: document.getElementById('batchCmdInput'),
+    btnBatchSend: document.getElementById('btnBatchSend'),
+    btnBatchCtrlC: document.getElementById('btnBatchCtrlC'),
     vncOverlay: document.getElementById('vncOverlay'),
     vncTitle: document.getElementById('vncTitle'),
     vncStatusBadge: document.getElementById('vncStatusBadge'),
@@ -687,6 +704,10 @@
       fontSize: 14,
       lineHeight: 1.25,
       scrollback: 5000,
+      scrollSensitivity: 2,
+      fastScrollSensitivity: 5,
+      smoothScrollDuration: 0,
+      macOptionClickForcesSelection: true,
       theme: {
         background: '#0d1117',
         foreground: '#e6edf3',
@@ -707,6 +728,23 @@
     return { term, fitAddon };
   }
 
+  function enableWebglRenderer(term) {
+    if (!WebglAddonCtor) return;
+    try {
+      const webglAddon = new WebglAddonCtor();
+      webglAddon.onContextLoss(() => {
+        try {
+          webglAddon.dispose();
+        } catch {
+          // fallback to DOM renderer automatically
+        }
+      });
+      term.loadAddon(webglAddon);
+    } catch {
+      // Fallback gracefully to DOM renderer if WebGL2 is unavailable
+    }
+  }
+
   async function connectSavedHost(host) {
     showToast(`正在连接 ${host.name}...`);
     try {
@@ -720,6 +758,7 @@
 
       const { term, fitAddon } = createTerminalInstance();
       term.open(paneEl);
+      enableWebglRenderer(term);
 
       const session = {
         id: info.sessionId,
@@ -739,26 +778,80 @@
       };
 
       term.onData((data) => {
+        if (state.batch.open && state.batch.liveSync && session.id === state.activeSessionId) {
+          const targets = getSelectedBatchSessions();
+          if (targets.length > 0) {
+            for (const target of targets) {
+              api.write(target.id, data);
+            }
+            return;
+          }
+        }
         api.write(session.id, data);
       });
 
-      // Auto-copy selected text on mouse release (supports drag, double-click, triple-click, even if released outside)
-      paneEl.addEventListener('mousedown', (e) => {
-        if (e.button !== 0) return;
-        window.addEventListener(
-          'mouseup',
-          () => {
-            setTimeout(() => {
-              const selection = term.getSelection();
-              if (selection) {
-                api.writeClipboard(selection);
-                showToast('已自动复制选中文本');
-              }
-            }, 0);
-          },
-          { once: true }
-        );
+      // Track active left-button selection (capture phase so nothing can swallow mousedown)
+      let isMouseSelecting = false;
+      let altWheelAccum = 0;
+
+      term.attachCustomWheelEventHandler((e) => {
+        const isAlt = term.buffer.active.type === 'alternate';
+        if (!isAlt) return true;
+
+        // While actively dragging a selection in vi/vim, ignore wheel so selection is never disturbed
+        if (isMouseSelecting) {
+          e.preventDefault();
+          return false;
+        }
+
+        // Coalesce high-frequency trackpad / smooth-wheel micro-deltas in vi/vim to eliminate lag
+        const deltaPx = e.deltaMode === 1 ? e.deltaY * 36 : e.deltaY;
+        altWheelAccum += deltaPx;
+        const stepPx = 36;
+        if (Math.abs(altWheelAccum) < stepPx) {
+          e.preventDefault();
+          return false;
+        }
+        const steps = Math.min(3, Math.floor(Math.abs(altWheelAccum) / stepPx));
+        const dir = altWheelAccum > 0 ? 1 : -1;
+        altWheelAccum -= dir * steps * stepPx;
+        if (Math.abs(altWheelAccum) > stepPx * 2) altWheelAccum = 0;
+
+        // Clear any previous screen-pinned selection before scrolling vi (text was already auto-copied),
+        // matching Xshell so the highlight never stays fixed while different lines scroll underneath
+        if (term.hasSelection()) {
+          term.clearSelection();
+        }
+
+        const keySeq = dir > 0 ? '\x1b[B' : '\x1b[A';
+        api.write(session.id, keySeq.repeat(steps));
+        e.preventDefault();
+        return false;
       });
+
+      // Auto-copy selected text on mouse release (capture phase, works even if released outside)
+      paneEl.addEventListener(
+        'mousedown',
+        (e) => {
+          if (e.button !== 0) return;
+          isMouseSelecting = true;
+          window.addEventListener(
+            'mouseup',
+            () => {
+              isMouseSelecting = false;
+              setTimeout(() => {
+                const selection = term.getSelection();
+                if (selection) {
+                  api.writeClipboard(selection);
+                  showToast('已自动复制选中文本');
+                }
+              }, 0);
+            },
+            { once: true }
+          );
+        },
+        true
+      );
 
       // Right-click to paste clipboard text directly (handles CRLF & bracketed paste)
       paneEl.addEventListener('contextmenu', (e) => {
@@ -789,9 +882,16 @@
     const active = state.sessions.get(sessionId);
     dom.emptyState.classList.toggle('hidden', hasSessions);
     dom.terminalContainer.classList.toggle('hidden', !hasSessions);
+    dom.btnBatchCmd.classList.toggle('hidden', !hasSessions);
     dom.btnOpenLocation.classList.toggle('hidden', !hasSessions);
     dom.cwdBadge.classList.toggle('hidden', !hasSessions);
     dom.btnOpenDesktop.classList.toggle('hidden', !(active && active.enableVnc));
+
+    if (!hasSessions && state.batch.open) {
+      closeBatchBar();
+    } else if (state.batch.open) {
+      renderBatchTargets();
+    }
 
     for (const [id, session] of state.sessions.entries()) {
       const isActive = id === sessionId;
@@ -841,6 +941,7 @@
     session.term.dispose();
     session.paneEl.remove();
     state.sessions.delete(sessionId);
+    state.batch.unselectedIds.delete(sessionId);
 
     if (state.activeSessionId === sessionId) {
       const remaining = Array.from(state.sessions.keys());
@@ -848,6 +949,7 @@
       activateSession(nextId);
     } else {
       renderTabs();
+      if (state.batch.open) renderBatchTargets();
     }
   }
 
@@ -1306,11 +1408,15 @@
     }
   });
 
+  // Disable remote mouse-tracking modes (like vim's default `set mouse=a`) so mouse drag
+  // always performs local Xshell-style text selection + auto-copy instead of entering vim VISUAL mode
+  const MOUSE_TRACKING_ENABLE_RE = /\x1b\[\?(?:1000|1002|1003|1005|1006|1015)h/g;
+
   // Main process event listeners
   api.onSSHData(({ sessionId, data }) => {
     const session = state.sessions.get(sessionId);
     if (session) {
-      session.term.write(data);
+      session.term.write(data.replace(MOUSE_TRACKING_ENABLE_RE, ''));
     }
   });
 
@@ -1319,6 +1425,7 @@
     if (!session) return;
     session.status = status;
     renderTabs();
+    if (state.batch.open) renderBatchTargets();
     if (message) {
       session.term.writeln(`\r\n\x1b[33m[${message}]\x1b[0m`);
     }
@@ -1529,6 +1636,174 @@
     dom.btnVncScale.classList.toggle('active-toggle', state.vnc.scaleViewport);
     if (state.vnc.rfb) {
       state.vnc.rfb.scaleViewport = state.vnc.scaleViewport;
+    }
+  });
+
+  // ==================== Batch Command Execution ====================
+  function getSelectedBatchSessions() {
+    const result = [];
+    for (const session of state.sessions.values()) {
+      if (session.status === 'connected' && !state.batch.unselectedIds.has(session.id)) {
+        result.push(session);
+      }
+    }
+    return result;
+  }
+
+  function renderBatchTargets() {
+    dom.batchTargetList.innerHTML = '';
+    const connected = Array.from(state.sessions.values()).filter((s) => s.status === 'connected');
+    const selectedCount = connected.filter((s) => !state.batch.unselectedIds.has(s.id)).length;
+    dom.btnBatchSelectAll.textContent = selectedCount === connected.length && connected.length > 0 ? '全不选' : '全选';
+
+    for (const session of state.sessions.values()) {
+      const isConn = session.status === 'connected';
+      const isChecked = isConn && !state.batch.unselectedIds.has(session.id);
+
+      const pill = document.createElement('label');
+      pill.className = `batch-target-pill ${isChecked ? 'checked' : ''} ${!isConn ? 'disabled' : ''}`;
+      pill.title = `${session.username}@${session.host}:${session.port}`;
+
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = isChecked;
+      cb.disabled = !isConn;
+      cb.addEventListener('change', () => {
+        if (cb.checked) {
+          state.batch.unselectedIds.delete(session.id);
+        } else {
+          state.batch.unselectedIds.add(session.id);
+        }
+        renderBatchTargets();
+      });
+
+      const span = document.createElement('span');
+      span.textContent = session.name;
+
+      pill.appendChild(cb);
+      pill.appendChild(span);
+      dom.batchTargetList.appendChild(pill);
+    }
+  }
+
+  function openBatchBar() {
+    state.batch.open = true;
+    dom.batchBar.classList.remove('hidden');
+    dom.btnBatchCmd.classList.add('active-batch');
+    renderBatchTargets();
+    requestAnimationFrame(() => {
+      fitActiveTerminal();
+      dom.batchCmdInput.focus();
+    });
+  }
+
+  function closeBatchBar() {
+    state.batch.open = false;
+    state.batch.liveSync = false;
+    dom.chkBatchLiveSync.checked = false;
+    dom.batchBar.classList.remove('live-sync-on');
+    dom.batchBar.classList.add('hidden');
+    dom.btnBatchCmd.classList.remove('active-batch');
+    requestAnimationFrame(() => fitActiveTerminal());
+  }
+
+  function sendBatchCommand() {
+    const raw = dom.batchCmdInput.value;
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+
+    const targets = getSelectedBatchSessions();
+    if (targets.length === 0) {
+      showToast('请至少勾选一个已连接的会话', 'error');
+      return;
+    }
+
+    // Normalize line endings and ensure trailing newline to execute
+    const payload = raw.replace(/\r\n/g, '\n').replace(/\n*$/, '\n');
+    for (const target of targets) {
+      api.write(target.id, payload);
+    }
+
+    // Save to history
+    if (state.batch.history[state.batch.history.length - 1] !== trimmed) {
+      state.batch.history.push(trimmed);
+      if (state.batch.history.length > 50) state.batch.history.shift();
+    }
+    state.batch.historyIndex = state.batch.history.length;
+    dom.batchCmdInput.value = '';
+    showToast(`已发送命令到 ${targets.length} 个会话执行`, 'success');
+  }
+
+  dom.btnBatchCmd.addEventListener('click', () => {
+    if (state.batch.open) {
+      closeBatchBar();
+    } else {
+      openBatchBar();
+    }
+  });
+
+  dom.btnCloseBatch.addEventListener('click', closeBatchBar);
+
+  dom.btnBatchSelectAll.addEventListener('click', () => {
+    const connected = Array.from(state.sessions.values()).filter((s) => s.status === 'connected');
+    const allSelected = connected.every((s) => !state.batch.unselectedIds.has(s.id));
+    if (allSelected) {
+      for (const s of connected) state.batch.unselectedIds.add(s.id);
+    } else {
+      state.batch.unselectedIds.clear();
+    }
+    renderBatchTargets();
+  });
+
+  dom.chkBatchLiveSync.addEventListener('change', () => {
+    state.batch.liveSync = dom.chkBatchLiveSync.checked;
+    dom.batchBar.classList.toggle('live-sync-on', state.batch.liveSync);
+    if (state.batch.liveSync) {
+      const count = getSelectedBatchSessions().length;
+      showToast(`已开启实时同步按键（目标 ${count} 个会话）`);
+      const active = state.sessions.get(state.activeSessionId);
+      if (active) active.term.focus();
+    } else {
+      showToast('已关闭实时同步按键');
+    }
+  });
+
+  dom.btnBatchSend.addEventListener('click', sendBatchCommand);
+
+  dom.btnBatchCtrlC.addEventListener('click', () => {
+    const targets = getSelectedBatchSessions();
+    if (!targets.length) {
+      showToast('请至少勾选一个已连接的会话', 'error');
+      return;
+    }
+    for (const t of targets) {
+      api.write(t.id, '\x03');
+    }
+    showToast(`已向 ${targets.length} 个会话发送 Ctrl+C`);
+  });
+
+  dom.batchCmdInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      sendBatchCommand();
+      return;
+    }
+    if (e.key === 'ArrowUp' && !dom.batchCmdInput.value.includes('\n')) {
+      if (state.batch.history.length > 0 && state.batch.historyIndex > 0) {
+        e.preventDefault();
+        state.batch.historyIndex -= 1;
+        dom.batchCmdInput.value = state.batch.history[state.batch.historyIndex];
+      }
+    } else if (e.key === 'ArrowDown' && !dom.batchCmdInput.value.includes('\n')) {
+      if (state.batch.historyIndex < state.batch.history.length - 1) {
+        e.preventDefault();
+        state.batch.historyIndex += 1;
+        dom.batchCmdInput.value = state.batch.history[state.batch.historyIndex];
+      } else if (state.batch.historyIndex === state.batch.history.length - 1) {
+        e.preventDefault();
+        state.batch.historyIndex = state.batch.history.length;
+        dom.batchCmdInput.value = '';
+      }
     }
   });
 

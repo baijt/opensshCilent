@@ -43,6 +43,9 @@
           <button id="btnOpenDesktop" class="btn btn-vnc btn-sm hidden" title="通过 SSH 隧道打开远程桌面">
             🖥 远程桌面
           </button>
+          <button id="btnBatchCmd" class="btn btn-batch btn-sm hidden" title="向当前打开的多个会话批量发送命令">
+            ⚡ 批量命令
+          </button>
           <button id="btnOpenLocation" class="btn btn-accent btn-sm hidden" title="打开当前远程位置并上传文件">
             打开当前位置 / 上传
           </button>
@@ -66,6 +69,36 @@
             </div>
           </div>
           <div id="terminalContainer" class="terminal-container hidden"></div>
+
+          <!-- Batch Command / Broadcast Bar (Xshell-style Compose Bar) -->
+          <div id="batchBar" class="batch-bar hidden">
+            <div class="batch-bar-header">
+              <div class="batch-targets-wrap">
+                <span class="batch-label">⚡ 批量目标：</span>
+                <div id="batchTargetList" class="batch-target-list"></div>
+                <button id="btnBatchSelectAll" class="btn btn-ghost btn-xs" type="button">全选</button>
+              </div>
+              <div class="batch-header-right">
+                <label class="batch-sync-toggle" title="开启后，在当前终端直接敲击的按键（含 Ctrl+C / 确认 y）也会实时同步到所有已选会话">
+                  <input id="chkBatchLiveSync" type="checkbox" />
+                  <span>实时同步终端按键</span>
+                </label>
+                <button id="btnCloseBatch" class="icon-btn" title="关闭批量命令栏">✕</button>
+              </div>
+            </div>
+            <div class="batch-input-row">
+              <textarea
+                id="batchCmdInput"
+                rows="2"
+                spellcheck="false"
+                placeholder="输入要批量执行的命令（Enter 立即发送到所有已选会话执行，Shift+Enter 换行支持多行脚本，↑/↓ 切换历史命令）"
+              ></textarea>
+              <div class="batch-send-actions">
+                <button id="btnBatchSend" class="btn btn-primary btn-sm" type="button">发送执行</button>
+                <button id="btnBatchCtrlC" class="btn btn-ghost btn-xs" type="button" title="向已选会话发送 Ctrl+C 中断当前命令">发送 Ctrl+C</button>
+              </div>
+            </div>
+          </div>
 
           <!-- Built-in Remote Desktop (noVNC over SSH Tunnel) -->
           <div id="vncOverlay" class="vnc-overlay hidden">
@@ -304,6 +337,7 @@
 
   <script src="../../node_modules/@xterm/xterm/lib/xterm.js"></script>
   <script src="../../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+  <script src="../../node_modules/@xterm/addon-webgl/lib/addon-webgl.js"></script>
   <script src="./renderer.js"></script>
 </body>
 </html>
